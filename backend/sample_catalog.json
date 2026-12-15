@@ -1,0 +1,158 @@
+{
+  "categories": [
+    {
+      "id": "home",
+      "name": "Home & Living",
+      "description": "Make room for the little things.",
+      "image": "https://images.unsplash.com/photo-1616486338812-3dadae4b4ace?auto=format&fit=crop&w=1000&q=85"
+    },
+    {
+      "id": "kitchen",
+      "name": "Kitchen & Table",
+      "description": "For the rituals worth savoring.",
+      "image": "https://images.unsplash.com/photo-1556911220-bff31c812dba?auto=format&fit=crop&w=1000&q=85"
+    },
+    {
+      "id": "wellness",
+      "name": "Bath & Wellness",
+      "description": "A little time just for you.",
+      "image": "https://images.unsplash.com/photo-1608248543803-ba4f8c70ae0b?auto=format&fit=crop&w=1000&q=85"
+    },
+    {
+      "id": "accessories",
+      "name": "Everyday Carry",
+      "description": "Good company, wherever you go.",
+      "image": "https://images.unsplash.com/photo-1544816155-12df9643f363?auto=format&fit=crop&w=1000&q=85"
+    }
+  ],
+  "products": [
+    {
+      "id": "linen-throw",
+      "category": "home",
+      "name": "Linen Throw",
+      "detail": "A soft, relaxed layer for slow mornings and cozy evenings.",
+      "price": 48,
+      "image": "https://images.unsplash.com/photo-1600210492486-724fe5c67fb0?auto=format&fit=crop&w=800&q=85"
+    },
+    {
+      "id": "ceramic-vase",
+      "category": "home",
+      "name": "Ceramic Vase",
+      "detail": "A sculptural home for fresh stems or a favorite branch.",
+      "price": 32,
+      "image": "https://images.unsplash.com/photo-1578500494198-246f612d3b3d?auto=format&fit=crop&w=800&q=85"
+    },
+    {
+      "id": "cushion",
+      "category": "home",
+      "name": "Textured Cushion",
+      "detail": "An inviting finishing touch with a wonderfully tactile feel.",
+      "price": 38,
+      "image": "https://images.unsplash.com/photo-1584100936595-c0654b55a2e2?auto=format&fit=crop&w=800&q=85"
+    },
+    {
+      "id": "candle",
+      "category": "home",
+      "name": "Evening Candle",
+      "detail": "A warm, gentle glow for winding down at the end of the day.",
+      "price": 24,
+      "image": "https://images.unsplash.com/photo-1603006905003-be475563bc59?auto=format&fit=crop&w=800&q=85"
+    },
+    {
+      "id": "mug",
+      "category": "kitchen",
+      "name": "Everyday Mug",
+      "detail": "The comforting, just-right mug for your morning routine.",
+      "price": 22,
+      "image": "https://images.unsplash.com/photo-1514228742587-6b1558fcca3d?auto=format&fit=crop&w=800&q=85"
+    },
+    {
+      "id": "bowl",
+      "category": "kitchen",
+      "name": "Serving Bowl",
+      "detail": "A versatile centerpiece for everything from salads to fruit.",
+      "price": 42,
+      "image": "https://images.unsplash.com/photo-1490312278390-ab64016e0aa9?auto=format&fit=crop&w=800&q=85"
+    },
+    {
+      "id": "board",
+      "category": "kitchen",
+      "name": "Wooden Board",
+      "detail": "A beautiful everyday essential for preparing and sharing.",
+      "price": 36,
+      "image": "https://images.unsplash.com/photo-1607623814075-e51df1bdc82f?auto=format&fit=crop&w=800&q=85"
+    },
+    {
+      "id": "glass",
+      "category": "kitchen",
+      "name": "Drinking Glass",
+      "detail": "A simple, timeless glass that makes every table feel special.",
+      "price": 18,
+      "image": "https://images.unsplash.com/photo-1513558161293-cdaf765edfd7?auto=format&fit=crop&w=800&q=85"
+    },
+    {
+      "id": "soap",
+      "category": "wellness",
+      "name": "Botanical Soap",
+      "detail": "A gentle cleansing bar with a fresh botanical feel.",
+      "price": 14,
+      "image": "https://images.unsplash.com/photo-1607006344380-b6775a0824ce?auto=format&fit=crop&w=800&q=85"
+    },
+    {
+      "id": "towel",
+      "category": "wellness",
+      "name": "Cotton Towel",
+      "detail": "Soft, absorbent cotton for a more considered daily ritual.",
+      "price": 28,
+      "image": "https://images.unsplash.com/photo-1631889993959-41b4e9c6e3c5?auto=format&fit=crop&w=800&q=85"
+    },
+    {
+      "id": "oil",
+      "category": "wellness",
+      "name": "Body Oil",
+      "detail": "A nourishing addition to your end-of-day routine.",
+      "price": 29,
+      "image": "https://images.unsplash.com/photo-1608571423902-eed4a5ad8108?auto=format&fit=crop&w=800&q=85"
+    },
+    {
+      "id": "brush",
+      "category": "wellness",
+      "name": "Bath Brush",
+      "detail": "A natural-feeling brush for a refreshing everyday reset.",
+      "price": 19,
+      "image": "https://images.unsplash.com/photo-1608248543803-ba4f8c70ae0b?auto=format&fit=crop&w=800&q=85"
+    },
+    {
+      "id": "tote",
+      "category": "accessories",
+      "name": "Canvas Tote",
+      "detail": "A roomy, easy companion for the market and beyond.",
+      "price": 26,
+      "image": "https://images.unsplash.com/photo-1590874103328-eac38a683ce7?auto=format&fit=crop&w=800&q=85"
+    },
+    {
+      "id": "notebook",
+      "category": "accessories",
+      "name": "Daily Notebook",
+      "detail": "A fresh page for plans, lists, and everything in between.",
+      "price": 16,
+      "image": "https://images.unsplash.com/photo-1531346878377-a5be20888e57?auto=format&fit=crop&w=800&q=85"
+    },
+    {
+      "id": "bottle",
+      "category": "accessories",
+      "name": "Water Bottle",
+      "detail": "A practical carry-along for days on the move.",
+      "price": 30,
+      "image": "https://images.unsplash.com/photo-1602143407151-7111542de6e8?auto=format&fit=crop&w=800&q=85"
+    },
+    {
+      "id": "sunglasses",
+      "category": "accessories",
+      "name": "Classic Sunglasses",
+      "detail": "An easy finishing touch for brighter days.",
+      "price": 35,
+      "image": "https://images.unsplash.com/photo-1511499767150-a48a237f0083?auto=format&fit=crop&w=800&q=85"
+    }
+  ]
+}

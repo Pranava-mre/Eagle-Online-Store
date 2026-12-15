@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#263330">
+  <title>Eagle Abatement & Demolition LLC | Equipment & Supplies</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700&family=Source+Sans+3:wght@400;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/warehouse.css">
+  <script defer src="/lucide.min.js"></script>
+  <script defer src="/app.js"></script>
+</head>
+<body>
+  <button id="home-button" class="global-home-button" type="button" aria-label="Home: return to all categories" title="Return to all categories"><i data-lucide="house"></i><span>Home</span></button>
+  <section id="login-view" class="login-view" hidden>
+    <div class="login-panel">
+      <a class="brand login-brand" href="/" aria-label="Eagle Abatement & Demolition LLC home"><img class="brand-logo" src="/organization-logo" alt="Eagle Abatement & Demolition LLC logo"><span>Eagle Abatement & Demolition LLC<small>EQUIPMENT &amp; SUPPLIES</small></span></a>
+      <div class="login-content">
+        <span class="eyebrow">WAREHOUSE CATALOG</span>
+        <h1>Sign in</h1>
+        <p>Enter your account details to continue.</p>
+        <form id="login-form">
+          <label for="username">Username</label><input id="username" name="username" autocomplete="username" placeholder="Enter your username" required>
+          <label for="password">Password</label><input id="password" name="password" type="password" autocomplete="current-password" placeholder="Enter your password" required>
+          <p id="login-error" class="form-error" role="alert" hidden></p>
+          <button class="primary-button login-submit" type="submit">Sign in <i data-lucide="arrow-right"></i></button>
+        </form>
+      </div>
+      <p class="login-footer">Eagle Abatement & Demolition LLC &nbsp; / &nbsp; Equipment &amp; supplies</p>
+    </div>
+  </section>
+
+  <div id="store-view" hidden>
+    <header class="site-header">
+      <a class="brand" href="/" id="home-link" aria-label="Eagle Abatement & Demolition LLC home"><img class="brand-logo" src="/organization-logo" alt="Eagle Abatement & Demolition LLC logo"><span>Eagle Abatement & Demolition LLC<small>EQUIPMENT &amp; SUPPLIES</small></span></a>
+      <div class="header-actions">
+        <label class="search-box" for="search"><i data-lucide="search"></i><input id="search" type="search" placeholder="Search equipment and supplies" aria-label="Search products" autocomplete="off"></label>
+        <button id="cart-button" class="icon-button cart-button" aria-label="Open cart" title="Open cart"><i data-lucide="shopping-cart"></i><span id="cart-count" class="cart-count">0</span></button>
+        <button id="logout-button" class="icon-button logout-button" aria-label="Sign out" title="Sign out"><i data-lucide="log-out"></i></button>
+      </div>
+    </header>
+    <main class="main-content">
+      <div class="breadcrumb"><button id="all-categories">CATEGORIES</button><i data-lucide="chevron-right"></i><span id="breadcrumb-current">ALL CATEGORIES</span></div>
+      <section class="intro"><div><div class="eyebrow">WAREHOUSE CATALOG</div><h1 id="page-title">Equipment &amp; supplies</h1><p id="page-description">Browse by category.</p></div></section>
+      <details id="catalog-warnings" class="catalog-warnings" hidden><summary id="catalog-warnings-summary"></summary><ul id="catalog-warnings-list"></ul></details>
+      <div class="section-heading"><div><h2 id="section-title">Categories</h2></div><span id="results-count" class="results-count"></span></div>
+      <div id="grid" class="category-grid"></div>
+      <div id="catalog-status" class="empty-state" role="status" hidden><h3 id="catalog-message">Loading the catalog...</h3><button id="retry-catalog" class="text-button" hidden>Try again <i data-lucide="refresh-cw"></i></button></div>
+      <div id="empty-state" class="empty-state" hidden><i data-lucide="search-x"></i><h3>Nothing found here.</h3><p id="empty-message">Try a different search or explore another category.</p><button id="clear-search" class="text-button">Clear search <i data-lucide="arrow-right"></i></button></div>
+      <div class="bottom-note"><span>Eagle Abatement & Demolition LLC</span><span>Equipment &amp; supplies</span></div>
+    </main>
+  </div>
+
+  <div id="cart-overlay" class="cart-overlay" hidden>
+    <button id="cart-backdrop" class="cart-backdrop" aria-label="Close cart"></button>
+    <aside class="cart-drawer" role="dialog" aria-modal="true" aria-labelledby="cart-title">
+      <div class="cart-header"><div><span class="eyebrow">YOUR SELECTION</span><h2 id="cart-title">Cart <span id="drawer-count">(0)</span></h2></div><button id="close-cart" class="icon-button" aria-label="Close cart" title="Close cart"><i data-lucide="x"></i></button></div>
+      <div id="cart-items" class="cart-items"></div>
+      <form id="order-form" class="order-form" hidden>
+        <h3>Order details</h3>
+        <label for="foreman">Foreman name</label><input id="foreman" name="foreman" required maxlength="120" autocomplete="name">
+        <label for="project">Project</label><select id="project" name="project" required><option value="">Select a project</option><option>Example Project A</option><option>Example Project B</option><option>Example Project C</option></select>
+        <label for="needed-by">Date needed by</label><input id="needed-by" name="neededBy" type="date" required>
+        <label for="foreman-notes">Foreman notes <span class="optional">(optional)</span></label><textarea id="foreman-notes" name="notes" rows="4" maxlength="2000" placeholder="Special instructions or notes"></textarea>
+        <fieldset><legend>Fulfillment</legend><label class="radio-label"><input type="radio" name="fulfillment" value="Self-pickup" checked> Self-pickup</label><label class="radio-label"><input type="radio" name="fulfillment" value="Delivery"> Delivery</label></fieldset>
+        <div id="delivery-fields" hidden><label for="delivery-address">Delivery address</label><textarea id="delivery-address" name="address" rows="3" maxlength="500" autocomplete="street-address"></textarea></div>
+        <div class="order-actions"><button id="back-to-cart" type="button" class="secondary-button"><i data-lucide="arrow-left"></i> Back to cart</button><button type="submit" class="secondary-button"><i data-lucide="printer"></i> Print / Save PDF</button><div class="submit-order-action"><button id="submit-order" type="button" class="primary-button"><i data-lucide="send"></i> Submit order</button><p id="submit-feedback" class="submit-feedback" role="status" aria-live="polite" hidden></p></div></div>
+      </form>
+      <div id="cart-footer" class="cart-footer"><p>* Add any special instructions in Foreman notes on the next step.</p><button id="checkout-button" class="primary-button" disabled>Next: Order details <i data-lucide="arrow-right"></i></button><button id="continue-shopping" class="secondary-button" type="button">Continue shopping</button></div>
+    </aside>
+  </div>
+  <main id="print-invoice" class="print-invoice" aria-hidden="true"></main>
+</body>
+</html>

@@ -1,0 +1,17 @@
+{
+  "name": "little-market",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test"
+  },
+  "dependencies": {
+    "dotenv": "^16.4.7",
+    "express": "^4.21.2",
+    "express-rate-limit": "^8.7.4",
+    "express-session": "^1.18.1",
+    "helmet": "^8.0.0",
+    "lucide": "^1.72.0"
+  }
+}

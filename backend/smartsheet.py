@@ -1,0 +1,274 @@
+import csv
+from pathlib import Path
+
+import requests
+
+API_URL = 'https://api.smartsheet.com/2.0'
+
+INDEX_SHEET_COLUMNS = {
+    'request_number': 8161100209885060,
+    'job_name': 3383477449559940,
+    'foreman': 7887077076930436,
+    'date_needed': 568727682453380,
+    'fulfillment': 5072327309823876,
+    'delivery_location': 2820527496138628,
+    'foreman_notes': 7324127123509124,
+    'requested_order_summary': 1694627589296004,
+}
+
+TRANSACTION_SHEET_COLUMNS = {
+    '1134584038379396': {
+        'request': 5487883166977924,
+        'request_number': 3236083353292676,
+        'submitted': 2686147150778244,
+        'status': 7739682980663172,
+        'job_name': 2110183446450052,
+        'foreman': 6613783073820548,
+        'date_needed': 4361983260135300,
+        'fulfillment': 8865582887505796,
+        'delivery_location': 280596097830788,
+        'order_summary': 2532395911516036,
+        'foreman_notes': 7035995538886532,
+        'shop_note': 5910095632043908,
+    },
+    '22219402203012': {
+        'request': 6522947917090692,
+        'request_number': 4271148103405444,
+        'submitted': 8774747730775940,
+        'status': 189760941100932,
+        'job_name': 4693360568471428,
+        'foreman': 2441560754786180,
+        'date_needed': 6945160382156676,
+        'fulfillment': 1315660847943556,
+        'delivery_location': 5819260475314052,
+        'order_summary': 3567460661628804,
+        'foreman_notes': 8071060288999300,
+        'shop_note': 752710894522244,
+    },
+}
+
+# Column IDs of the transactions sheet (see smartsheet_columns.csv).
+JOB_NAME_COLUMN = 2110183446450052
+FOREMAN_COLUMN = 6613783073820548
+DATE_NEEDED_COLUMN = 4361983260135300
+FULFILLMENT_COLUMN = 8865582887505796
+DELIVERY_COLUMN = 280596097830788
+FOREMAN_NOTES_COLUMN = 7035995538886532
+
+
+class SmartsheetError(Exception):
+    def __init__(self, message, ambiguous=False):
+        super().__init__(message)
+        self.ambiguous = ambiguous
+
+
+def parse_transaction_sheet_ids(value):
+    if isinstance(value, (list, tuple, set)):
+        raw_ids = value
+    else:
+        raw_ids = str(value or '').strip().strip('{}[]()').split(',')
+    sheet_ids = [str(sheet_id).strip() for sheet_id in raw_ids if str(sheet_id).strip()]
+    if not sheet_ids or any(not sheet_id.isdigit() or int(sheet_id) <= 0 for sheet_id in sheet_ids):
+        raise SmartsheetError('Configure SMARTSHEET_TRANSACTIONS_SHEET_IDS as a comma-separated list of valid sheet IDs.')
+    sheet_ids = [str(int(sheet_id)) for sheet_id in sheet_ids]
+    if len(sheet_ids) != len(set(sheet_ids)):
+        raise SmartsheetError('SMARTSHEET_TRANSACTIONS_SHEET_IDS contains duplicate sheet IDs.')
+    return sheet_ids
+
+
+def load_material_mapping(path):
+    required = {'sheetid_ss', 'columnid_ss', 'column_name_ss', 'materialid'}
+    material_destinations = {}
+    occupied_columns = {}
+    with Path(path).open(encoding='utf-8-sig', newline='') as source:
+        reader = csv.DictReader(source)
+        headers = {header.strip().casefold() for header in (reader.fieldnames or [])}
+        if not required.issubset(headers):
+            raise SmartsheetError('The material mapping CSV must contain SheetID_SS, ColumnID_SS, Column_name_SS, and MaterialID columns.')
+        for row_number, row in enumerate(reader, start=2):
+            values = {key.strip().casefold(): (value or '').strip() for key, value in row.items() if key}
+            sheet_id = values.get('sheetid_ss', '')
+            column_id = values.get('columnid_ss', '')
+            material_id = values.get('materialid', '')
+            column_name = values.get('column_name_ss', '')
+            if not all((sheet_id, column_id, material_id, column_name)) or not sheet_id.isdigit() or not column_id.isdigit() or int(sheet_id) <= 0 or int(column_id) <= 0:
+                raise SmartsheetError(f'Material mapping row {row_number} has missing or invalid IDs/values.')
+            sheet_id = str(int(sheet_id))
+            column_id = str(int(column_id))
+            sheet_columns = TRANSACTION_SHEET_COLUMNS.get(sheet_id)
+            if not sheet_columns:
+                raise SmartsheetError(f'Transaction sheet {sheet_id} has no configured common-column mapping.')
+            if int(column_id) in sheet_columns.values():
+                raise SmartsheetError(f'Material mapping row {row_number} conflicts with a common column on sheet {sheet_id}.')
+            destination = (sheet_id, column_id)
+            previous = material_destinations.get(material_id)
+            if previous is not None and previous != destination:
+                raise SmartsheetError(f'MaterialID {material_id} has ambiguous mappings to multiple transaction columns.')
+            occupied_key = (sheet_id, column_id)
+            previous_material = occupied_columns.get(occupied_key)
+            if previous_material is not None and previous_material != material_id:
+                raise SmartsheetError(f'Material column {column_id} on sheet {sheet_id} is mapped to multiple MaterialIDs.')
+            material_destinations[material_id] = destination
+            occupied_columns[occupied_key] = material_id
+    return material_destinations
+
+
+def group_materials_by_sheet(quantities, material_mapping, configured_sheet_ids):
+    configured = set(configured_sheet_ids)
+    grouped = {sheet_id: {} for sheet_id in configured_sheet_ids}
+    for material_id, quantity in quantities.items():
+        if type(quantity) is not int or quantity <= 0:
+            raise SmartsheetError(f'MaterialID {material_id} has an invalid requested quantity.')
+        destination = material_mapping.get(material_id)
+        if destination is None:
+            raise SmartsheetError(f'MaterialID {material_id} has no transaction-sheet mapping.')
+        sheet_id, column_id = destination
+        if sheet_id not in configured:
+            raise SmartsheetError(f'MaterialID {material_id} maps to unconfigured transaction sheet {sheet_id}.')
+        grouped[sheet_id][column_id] = quantity
+    return {sheet_id: columns for sheet_id, columns in grouped.items() if columns}
+
+
+def build_transaction_sheet_payload(sheet_id, order, material_columns, request_number):
+    columns = TRANSACTION_SHEET_COLUMNS.get(sheet_id)
+    if not columns:
+        raise SmartsheetError(f'Transaction sheet {sheet_id} has no configured column mapping.')
+    values = {
+        'job_name': order['project'],
+        'foreman': order['foreman'],
+        'date_needed': order['neededBy'],
+        'fulfillment': order['fulfillment'],
+        'delivery_location': order['address'],
+        'foreman_notes': order['notes'],
+    }
+    cells = [{'columnId': columns[key], 'value': value, 'strict': False} for key, value in values.items() if value]
+    cells.append({'columnId': columns['request_number'], 'value': request_number, 'strict': False})
+    cells.extend({'columnId': int(column_id), 'value': quantity, 'strict': False} for column_id, quantity in material_columns.items())
+    return {'toBottom': True, 'cells': cells}
+
+
+def generate_requested_order_summary(items):
+    return '\n'.join(f'{quantity} X {name}' for name, quantity in items if name and type(quantity) is int and quantity > 0)
+
+
+def build_index_sheet_payload(order, requested_order_summary):
+    values = {
+        'job_name': order['project'],
+        'foreman': order['foreman'],
+        'date_needed': order['neededBy'],
+        'fulfillment': order['fulfillment'],
+        'delivery_location': order['address'],
+        'foreman_notes': order['notes'],
+        'requested_order_summary': requested_order_summary,
+    }
+    cells = [
+        {'columnId': INDEX_SHEET_COLUMNS[key], 'value': value, 'strict': False}
+        for key, value in values.items()
+        if value
+    ]
+    return {'toBottom': True, 'cells': cells}
+
+
+def submit_smartsheet_row(token, sheet_id, row):
+    try:
+        response = requests.post(
+            f'{API_URL}/sheets/{sheet_id}/rows',
+            headers={'Authorization': f'Bearer {token}', 'Content-Type': 'application/json'},
+            json=[row],
+            timeout=30,
+        )
+        response.raise_for_status()
+        result = response.json().get('result', [])
+        if isinstance(result, dict):
+            result = [result]
+        if not result or not isinstance(result[0], dict) or result[0].get('id') is None:
+            raise SmartsheetError('Smartsheet accepted the request but did not return the created row ID.', ambiguous=True)
+        return str(result[0]['id'])
+    except requests.RequestException as error:
+        detail = error.response.text if getattr(error, 'response', None) is not None else str(error)
+        ambiguous = error.response is None or error.response.status_code >= 500
+        raise SmartsheetError(detail, ambiguous=ambiguous) from error
+
+
+def get_index_request_number(token, sheet_id, row_id):
+    try:
+        response = requests.get(
+            f'{API_URL}/sheets/{sheet_id}/rows/{row_id}',
+            headers={'Authorization': f'Bearer {token}'},
+            timeout=30,
+        )
+        response.raise_for_status()
+        row = response.json()
+    except requests.RequestException as error:
+        detail = error.response.text if getattr(error, 'response', None) is not None else str(error)
+        raise SmartsheetError(detail) from error
+
+    for cell in row.get('cells', []):
+        if cell.get('columnId') == INDEX_SHEET_COLUMNS['request_number']:
+            value = cell.get('displayValue') or cell.get('value')
+            if value is not None and str(value).strip():
+                return str(value).strip()
+            break
+    raise SmartsheetError(f'Index Sheet row {row_id} does not yet contain a generated Request #.')
+
+
+def attach_pdf_to_row(token, sheet_id, row_id, filename, pdf_bytes):
+    try:
+        response = requests.post(
+            f'{API_URL}/sheets/{sheet_id}/rows/{row_id}/attachments',
+            headers={'Authorization': f'Bearer {token}'},
+            files={'file': (filename, pdf_bytes, 'application/pdf')},
+            timeout=60,
+        )
+        response.raise_for_status()
+        attachment = response.json().get('result', {})
+        if not isinstance(attachment, dict) or attachment.get('id') is None:
+            raise SmartsheetError('Smartsheet accepted the PDF but did not return its attachment ID.', ambiguous=True)
+        return str(attachment['id'])
+    except requests.RequestException as error:
+        detail = error.response.text if getattr(error, 'response', None) is not None else str(error)
+        ambiguous = error.response is None or error.response.status_code >= 500
+        raise SmartsheetError(detail, ambiguous=ambiguous) from error
+
+
+def submit_order_to_index_sheet(token, sheet_id, row):
+    return submit_smartsheet_row(token, sheet_id, row)
+
+
+def load_material_columns(path):
+    """Return {MaterialID: Smartsheet ColumnID} from the permanent mapping CSV."""
+    with Path(path).open(encoding='utf-8-sig', newline='') as source:
+        return {row['MaterialID'].strip(): int(row['ColumnID_SS']) for row in csv.DictReader(source) if row.get('MaterialID') and row.get('ColumnID_SS')}
+
+
+def build_row(order, quantities, material_columns, names):
+    """Build one Smartsheet row: header fields plus one quantity cell per material column."""
+    unmapped = [material_id for material_id in quantities if material_id not in material_columns]
+    if unmapped:
+        raise SmartsheetError(f'No Smartsheet column for: {", ".join(sorted(unmapped))}')
+    cells = [
+        {'columnId': JOB_NAME_COLUMN, 'value': order['project']},
+        {'columnId': FOREMAN_COLUMN, 'value': order['foreman']},
+        {'columnId': DATE_NEEDED_COLUMN, 'value': order['neededBy']},
+        {'columnId': FULFILLMENT_COLUMN, 'value': order['fulfillment']},
+    ]
+    if order['address']:
+        cells.append({'columnId': DELIVERY_COLUMN, 'value': order['address']})
+    if order['notes']:
+        cells.append({'columnId': FOREMAN_NOTES_COLUMN, 'value': order['notes']})
+    cells += [{'columnId': material_columns[material_id], 'value': quantity} for material_id, quantity in quantities.items()]
+    return {'toBottom': True, 'cells': [{**cell, 'strict': False} for cell in cells]}
+
+
+def insert_row(token, sheet_id, row):
+    try:
+        response = requests.post(
+            f'{API_URL}/sheets/{sheet_id}/rows',
+            headers={'Authorization': f'Bearer {token}', 'Content-Type': 'application/json'},
+            json=[row],
+            timeout=30,
+        )
+        response.raise_for_status()
+    except requests.RequestException as error:
+        detail = error.response.text if getattr(error, 'response', None) is not None else str(error)
+        raise SmartsheetError(detail) from error
