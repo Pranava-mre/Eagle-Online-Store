@@ -1,12 +1,12 @@
 import csv
 import hmac
-from pathlib import Path
 
 from werkzeug.security import check_password_hash
 
 
-def load_accounts(path):
-    with Path(path).open(encoding='utf-8-sig', newline='') as source:
+def load_accounts(source):
+    """Parse accounts from an open text stream (any iterable of CSV lines); the stream is closed afterwards."""
+    with source:
         reader = csv.DictReader(source)
         if not reader.fieldnames or set(reader.fieldnames) != {'userid', 'name', 'username', 'password'}:
             raise ValueError('User CSV must have userid,name,username,password headers.')

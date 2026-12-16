@@ -1,5 +1,5 @@
 import csv
-from pathlib import Path
+import time
 
 import requests
 
@@ -76,11 +76,12 @@ def parse_transaction_sheet_ids(value):
     return sheet_ids
 
 
-def load_material_mapping(path):
+def load_material_mapping(source):
+    """Parse the material mapping from an open text stream; the stream is closed afterwards."""
     required = {'sheetid_ss', 'columnid_ss', 'column_name_ss', 'materialid'}
     material_destinations = {}
     occupied_columns = {}
-    with Path(path).open(encoding='utf-8-sig', newline='') as source:
+    with source:
         reader = csv.DictReader(source)
         headers = {header.strip().casefold() for header in (reader.fieldnames or [])}
         if not required.issubset(headers):
@@ -235,9 +236,9 @@ def submit_order_to_index_sheet(token, sheet_id, row):
     return submit_smartsheet_row(token, sheet_id, row)
 
 
-def load_material_columns(path):
-    """Return {MaterialID: Smartsheet ColumnID} from the permanent mapping CSV."""
-    with Path(path).open(encoding='utf-8-sig', newline='') as source:
+def load_material_columns(source):
+    """Return {MaterialID: Smartsheet ColumnID} from the permanent mapping CSV text stream."""
+    with source:
         return {row['MaterialID'].strip(): int(row['ColumnID_SS']) for row in csv.DictReader(source) if row.get('MaterialID') and row.get('ColumnID_SS')}
 
 
@@ -272,3 +273,90 @@ def insert_row(token, sheet_id, row):
     except requests.RequestException as error:
         detail = error.response.text if getattr(error, 'response', None) is not None else str(error)
         raise SmartsheetError(detail) from error
+
+
+class SmartsheetClient:
+    """Smartsheet API calls used by the catalog refresh, with retries for rate limits and temporary failures."""
+
+    RETRYABLE_STATUS_CODES = {500, 502, 503, 504}
+
+    def __init__(self, token, session=None, max_attempts=5, sleep=time.sleep):
+        self._headers = {'Authorization': f'Bearer {token}'}
+        self._session = session or requests.Session()
+        self._max_attempts = max_attempts
+        self._sleep = sleep
+
+    def _send(self, method, url, *, safe_to_retry, headers=None, timeout=90, stream=False, **kwargs):
+        """Send a request, retrying rate limits (and, for repeatable requests, temporary failures) with backoff."""
+        for attempt in range(1, self._max_attempts + 1):
+            last_attempt = attempt == self._max_attempts
+            try:
+                response = self._session.request(method, url, headers=headers, timeout=timeout, stream=stream, **kwargs)
+            except requests.RequestException:
+                if not safe_to_retry or last_attempt:
+                    raise
+                self._sleep(min(30, 2 ** attempt))
+                continue
+            if not last_attempt and (response.status_code == 429 or (safe_to_retry and response.status_code in self.RETRYABLE_STATUS_CODES)):
+                response.close()
+                self._sleep(min(30, 2 ** attempt))
+                continue
+            return response
+
+    def _json(self, method, path, *, safe_to_retry, **kwargs):
+        try:
+            response = self._send(method, f'{API_URL}{path}', safe_to_retry=safe_to_retry, headers=self._headers, **kwargs)
+            response.raise_for_status()
+            return response.json()
+        except (requests.RequestException, ValueError) as error:
+            detail = error.response.text if getattr(error, 'response', None) is not None else str(error)
+            ambiguous = not safe_to_retry and (getattr(error, 'response', None) is None or error.response.status_code >= 500)
+            raise SmartsheetError(detail, ambiguous=ambiguous) from error
+
+    def get_sheet(self, sheet_id):
+        return self._json('GET', f'/sheets/{sheet_id}', safe_to_retry=True, params={'includeAll': 'true'})
+
+    def get_columns(self, sheet_id, page_size=100):
+        columns = []
+        page = 1
+        while True:
+            data = self._json('GET', f'/sheets/{sheet_id}/columns', safe_to_retry=True, params={'pageSize': page_size, 'page': page})
+            columns.extend(data.get('data', []))
+            if page >= data.get('totalPages', 1):
+                break
+            page += 1
+        total = data.get('totalCount')
+        if total is not None and len(columns) != total:
+            raise SmartsheetError(f'Sheet {sheet_id}: expected {total} columns but retrieved {len(columns)}.')
+        return columns
+
+    def create_column(self, sheet_id, title, index, width=150):
+        payload = [{'title': title, 'type': 'TEXT_NUMBER', 'index': index, 'width': width}]
+        result = self._json('POST', f'/sheets/{sheet_id}/columns', safe_to_retry=False, json=payload).get('result', [])
+        if isinstance(result, dict):
+            result = [result]
+        if len(result) != 1 or result[0].get('id') is None:
+            raise SmartsheetError('Smartsheet accepted the column request but did not return the new column ID.', ambiguous=True)
+        return result[0]
+
+    def get_row_attachments(self, sheet_id, row_id):
+        return self._json('GET', f'/sheets/{sheet_id}/rows/{row_id}/attachments', safe_to_retry=True, params={'includeAll': 'true'}).get('data', [])
+
+    def get_attachment(self, sheet_id, attachment_id):
+        return self._json('GET', f'/sheets/{sheet_id}/attachments/{attachment_id}', safe_to_retry=True)
+
+    def download(self, url, max_bytes=25 * 1024 * 1024):
+        """Download a temporary attachment URL into memory. Errors never include the URL, which grants access to the file."""
+        try:
+            response = self._send('GET', url, safe_to_retry=True, timeout=120, stream=True)
+            with response:
+                response.raise_for_status()
+                content = bytearray()
+                for chunk in response.iter_content(chunk_size=64 * 1024):
+                    content.extend(chunk)
+                    if len(content) > max_bytes:
+                        raise SmartsheetError(f'The attachment is larger than {max_bytes // (1024 * 1024)} MB.')
+                return bytes(content)
+        except requests.RequestException as error:
+            status = getattr(getattr(error, 'response', None), 'status_code', None)
+            raise SmartsheetError(f'The attachment download failed ({status or type(error).__name__}).') from None

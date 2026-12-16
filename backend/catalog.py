@@ -1,7 +1,6 @@
 import csv
 import hashlib
 from decimal import Decimal, InvalidOperation
-from pathlib import Path
 
 
 def parse_price(value, row_number):
@@ -17,12 +16,13 @@ def parse_price(value, row_number):
     return float(price)
 
 
-def load_catalog(path):
+def load_catalog(source):
+    """Parse the catalog from an open text stream (any iterable of CSV lines); the stream is closed afterwards."""
     categories = {}
     products = []
     seen = set()
     warnings = []
-    with Path(path).open(encoding='utf-8-sig', newline='') as source:
+    with source:
         reader = csv.reader(source, strict=True)
         header = next(reader, None)
         columns = [column.strip().casefold() for column in (header or [])]

@@ -1,21 +1,28 @@
+import logging
 import re
-from pathlib import Path
+
+from backend.blob_storage import BlobStorageError
+
+logger = logging.getLogger(__name__)
 
 IMAGE_EXTENSIONS = ('.jpeg', '.jpg', '.png', '.webp')
 WINDOWS_INVALID_FILENAME_CHARACTERS = re.compile(r'[<>:"/\\|?*]')
 INCHES_SUFFIX = re.compile(r'(?<=\d)in\b', re.IGNORECASE)
 
 
-def index_item_images(directory):
-    if not directory:
+def index_item_images(storage, folder):
+    """Map lower-cased image names to their blob names; no images are indexed if the folder cannot be listed."""
+    if storage is None or not folder:
         return {}
-    folder = Path(directory)
-    if not folder.is_dir():
+    try:
+        names = storage.list_files(folder)
+    except BlobStorageError:
+        logger.exception('Could not list catalog images in blob folder %s', folder)
         return {}
     images = {}
-    for path in folder.iterdir():
-        if path.is_file() and path.suffix.casefold() in IMAGE_EXTENSIONS:
-            images.setdefault(path.name.casefold(), path.name)
+    for name in names:
+        if name.casefold().endswith(IMAGE_EXTENSIONS):
+            images.setdefault(name.casefold(), name)
     return images
 
 

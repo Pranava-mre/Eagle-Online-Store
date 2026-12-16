@@ -1,8 +1,11 @@
+import io
 import os
 import csv
 import base64
 import hashlib
+import hmac
 import json
+import time
 from datetime import datetime, timedelta
 from pathlib import Path
 from urllib.parse import quote
@@ -12,14 +15,26 @@ from dotenv import dotenv_values
 from flask import Flask, jsonify, request, send_file, send_from_directory, session
 from flask_limiter import Limiter
 from flask_limiter.util import get_remote_address
-from filelock import Timeout
 from backend.accounts import authenticate, load_accounts
+from backend.blob_storage import (
+    ATTACHMENTS_BLOB_FOLDER,
+    CARTS_BLOB_FOLDER,
+    CATALOG_BLOB_NAME,
+    MATERIAL_MAPPING_BLOB_NAME,
+    ORDER_SUBMISSIONS_BLOB_FOLDER,
+    BlobNotFoundError,
+    BlobStorage,
+    BlobStorageError,
+    LockTimeoutError,
+)
 from backend.catalog import load_catalog
+from backend.catalog_refresh import CatalogRefreshError, CatalogRefresher
 from backend.cart_store import CartStore
 from backend.images import find_item_image, index_item_images
 from backend.order_submissions import OrderSubmissionStore
 from backend.order_pdf import create_order_pdf
 from backend.smartsheet import (
+    SmartsheetClient,
     SmartsheetError,
     attach_pdf_to_row,
     build_index_sheet_payload,
@@ -33,6 +48,7 @@ from backend.smartsheet import (
 )
 
 ROOT = Path(__file__).resolve().parent.parent
+CATALOG_REFRESH_LOCK_BLOB = 'catalog_refresh.lock'
 
 
 def create_app(config=None):
@@ -42,17 +58,23 @@ def create_app(config=None):
         USERNAME=os.environ.get('STORE_USERNAME') or values.get('STORE_USERNAME') or values.get('USERNAME'),
         PASSWORD=os.environ.get('STORE_PASSWORD') or values.get('STORE_PASSWORD') or values.get('PASSWORD'),
         SECRET_KEY=os.environ.get('SESSION_SECRET') or values.get('SESSION_SECRET'),
-        CATALOG_CSV_PATH=os.environ.get('CATALOG_CSV_PATH') or values.get('CATALOG_CSV_PATH') or 'EagleEquipmentandConsumables.csv',
-        CATALOG_ATTACHMENTS_PATH=os.environ.get('CATALOG_ATTACHMENTS_PATH') or values.get('CATALOG_ATTACHMENTS_PATH'),
+        AZURE_STORAGE_CONNECTION_STRING=os.environ.get('AZURE_STORAGE_CONNECTION_STRING') or values.get('AZURE_STORAGE_CONNECTION_STRING'),
+        AZURE_STORAGE_CONTAINER=os.environ.get('AZURE_STORAGE_CONTAINER') or values.get('AZURE_STORAGE_CONTAINER'),
+        AZURE_BLOB_PREFIX=os.environ.get('AZURE_BLOB_PREFIX') or values.get('AZURE_BLOB_PREFIX') or '',
+        CATALOG_BLOB_NAME=CATALOG_BLOB_NAME,
+        MATERIAL_MAPPING_BLOB_NAME=MATERIAL_MAPPING_BLOB_NAME,
+        ATTACHMENTS_BLOB_FOLDER=ATTACHMENTS_BLOB_FOLDER,
         ORG_LOGO=os.environ.get('ORG_LOGO') or values.get('ORG_LOGO'),
-        USERS_CSV_PATH=os.environ.get('USERS_CSV_PATH') or values.get('USERS_CSV_PATH'),
-        CART_STORAGE_PATH=os.environ.get('CART_STORAGE_PATH') or values.get('CART_STORAGE_PATH') or 'data/carts',
+        USERS_CSV_BLOB=os.environ.get('USERS_CSV_BLOB') or values.get('USERS_CSV_BLOB'),
+        ACCOUNTS_CACHE_SECONDS=30,
+        CARTS_BLOB_FOLDER=CARTS_BLOB_FOLDER,
+        ORDER_SUBMISSIONS_BLOB_FOLDER=ORDER_SUBMISSIONS_BLOB_FOLDER,
         SMARTSHEET_ACCESS_TOKEN=os.environ.get('SMARTSHEET_ACCESS_TOKEN') or values.get('SMARTSHEET_ACCESS_TOKEN'),
         SMARTSHEET_TRANSACTIONS_SHEET_ID=os.environ.get('SMARTSHEET_TRANSACTIONS_SHEET_ID') or values.get('SMARTSHEET_TRANSACTIONS_SHEET_ID'),
         SMARTSHEET_TRANSACTION_INDEX_SHEET_ID=os.environ.get('SMARTSHEET_TRANSACTION_INDEX_SHEET_ID') or values.get('SMARTSHEET_TRANSACTION_INDEX_SHEET_ID'),
         SMARTSHEET_TRANSACTIONS_SHEET_IDS=os.environ.get('SMARTSHEET_TRANSACTIONS_SHEET_IDS') or values.get('SMARTSHEET_TRANSACTIONS_SHEET_IDS'),
-        MATERIAL_MAPPING_CSV_PATH=os.environ.get('MATERIAL_MAPPING_CSV_PATH') or values.get('MATERIAL_MAPPING_CSV_PATH') or 'permanent_material_mapping.csv',
-        ORDER_SUBMISSION_STORAGE_PATH=os.environ.get('ORDER_SUBMISSION_STORAGE_PATH') or values.get('ORDER_SUBMISSION_STORAGE_PATH') or 'data/order_submissions',
+        SMARTSHEET_CATALOG_SHEET_ID=os.environ.get('SMARTSHEET_CATALOG_SHEET_ID') or values.get('SMARTSHEET_CATALOG_SHEET_ID'),
+        CATALOG_REFRESH_API_KEY=os.environ.get('CATALOG_REFRESH_API_KEY') or values.get('CATALOG_REFRESH_API_KEY') or '',
         SESSION_COOKIE_HTTPONLY=True,
         SESSION_COOKIE_SAMESITE='Strict',
         SESSION_COOKIE_SECURE=(os.environ.get('SESSION_COOKIE_SECURE') or values.get('SESSION_COOKIE_SECURE', '')).lower() == 'true',
@@ -61,20 +83,45 @@ def create_app(config=None):
     )
     if config:
         app.config.update(config)
-    if not all(app.config.get(key) for key in ('SECRET_KEY', 'CATALOG_CSV_PATH', 'CART_STORAGE_PATH')) or not (app.config.get('USERS_CSV_PATH') or (app.config.get('USERNAME') and app.config.get('PASSWORD'))):
-        raise RuntimeError('Set SESSION_SECRET and either USERS_CSV_PATH or USERNAME and PASSWORD.')
+    if not app.config.get('SECRET_KEY') or not (app.config.get('USERS_CSV_BLOB') or (app.config.get('USERNAME') and app.config.get('PASSWORD'))):
+        raise RuntimeError('Set SESSION_SECRET and either USERS_CSV_BLOB or USERNAME and PASSWORD.')
+    storage = app.config.get('BLOB_STORAGE')
+    if storage is None:
+        if not app.config.get('AZURE_STORAGE_CONNECTION_STRING') or not app.config.get('AZURE_STORAGE_CONTAINER'):
+            raise RuntimeError('Set AZURE_STORAGE_CONNECTION_STRING and AZURE_STORAGE_CONTAINER (and optionally AZURE_BLOB_PREFIX).')
+        storage = BlobStorage(
+            app.config['AZURE_STORAGE_CONNECTION_STRING'],
+            app.config['AZURE_STORAGE_CONTAINER'],
+            app.config['AZURE_BLOB_PREFIX'],
+        )
+    app.extensions['blob_storage'] = storage
 
-    def resolve_path(value):
-        path = Path(value)
-        return path if path.is_absolute() else ROOT / path
+    def attachment_blob_name(filename):
+        return f'{app.config["ATTACHMENTS_BLOB_FOLDER"]}/{filename}'
+
+    accounts_cache = {'expires': 0.0, 'accounts': None}
 
     def configured_accounts():
-        if app.config.get('USERS_CSV_PATH'):
-            return load_accounts(resolve_path(app.config['USERS_CSV_PATH']))
+        if app.config.get('USERS_CSV_BLOB'):
+            now = time.monotonic()
+            if accounts_cache['accounts'] is None or now >= accounts_cache['expires']:
+                accounts_cache['accounts'] = load_accounts(storage.open_text(app.config['USERS_CSV_BLOB']))
+                accounts_cache['expires'] = now + app.config['ACCOUNTS_CACHE_SECONDS']
+            return accounts_cache['accounts']
         return [{'userid': 'legacy-account', 'name': app.config['USERNAME'], 'username': app.config['USERNAME'], 'password': app.config['PASSWORD']}]
 
-    cart_store = CartStore(resolve_path(app.config['CART_STORAGE_PATH']))
-    order_submission_store = OrderSubmissionStore(resolve_path(app.config['ORDER_SUBMISSION_STORAGE_PATH']))
+    def load_logo():
+        """Return the organization logo bytes, or None if no logo is configured or it cannot be read."""
+        if not app.config.get('ORG_LOGO'):
+            return None
+        try:
+            return storage.read_bytes(app.config['ORG_LOGO'])
+        except (BlobStorageError, ValueError):
+            app.logger.exception('Could not load organization logo blob %s', app.config['ORG_LOGO'])
+            return None
+
+    cart_store = CartStore(storage, app.config['CARTS_BLOB_FOLDER'])
+    order_submission_store = OrderSubmissionStore(storage, app.config['ORDER_SUBMISSIONS_BLOB_FOLDER'])
     app.extensions['order_submission_store'] = order_submission_store
     catalog_image_names = set()
 
@@ -136,16 +183,17 @@ def create_app(config=None):
         session.clear()
         return jsonify(authenticated=False)
 
+    def load_catalog_data():
+        return load_catalog(storage.open_text(app.config['CATALOG_BLOB_NAME']))
+
     @app.get('/api/catalog')
     def catalog():
         nonlocal catalog_image_names
         try:
             if not current_user():
                 return jsonify(error='Please sign in.'), 401
-            path = Path(app.config['CATALOG_CSV_PATH'])
-            data = load_catalog(path if path.is_absolute() else ROOT / path)
-            attachment_path = app.config.get('CATALOG_ATTACHMENTS_PATH')
-            image_index = index_item_images(resolve_path(attachment_path)) if attachment_path else {}
+            data = load_catalog_data()
+            image_index = index_item_images(storage, app.config['ATTACHMENTS_BLOB_FOLDER'])
             catalog_image_names = set(image_index.values())
             for product in data['products']:
                 filename = find_item_image(product.pop('image_name', product['name']), image_index)
@@ -161,20 +209,76 @@ def create_app(config=None):
             return jsonify(error='Please sign in.'), 401
         if Path(filename).name != filename or filename not in catalog_image_names:
             return jsonify(error='Image not found.'), 404
-        attachment_path = app.config.get('CATALOG_ATTACHMENTS_PATH')
-        if not attachment_path:
+        try:
+            blob = storage.download(attachment_blob_name(filename))
+        except BlobNotFoundError:
             return jsonify(error='Image not found.'), 404
-        return send_from_directory(resolve_path(attachment_path), filename, conditional=True)
+        except BlobStorageError:
+            app.logger.exception('Could not load catalog image %s', filename)
+            return jsonify(error='The image could not be loaded.'), 503
+        return send_file(
+            io.BytesIO(blob.data),
+            download_name=filename,
+            etag=blob.etag.strip('"') if blob.etag else False,
+            last_modified=blob.last_modified,
+            conditional=True,
+        )
+
+    @app.post('/api/catalog/refresh')
+    @limiter.limit('60 per hour', error_message='Too many catalog refresh requests. Please try again later.')
+    def refresh_catalog():
+        # Machine-to-machine endpoint (Power Automate): website sessions are deliberately not accepted.
+        expected_key = app.config.get('CATALOG_REFRESH_API_KEY')
+        if not expected_key:
+            return jsonify(status='failed', message='Catalog refresh is not enabled.'), 503
+        provided_key = request.headers.get('X-API-Key', '')
+        if not hmac.compare_digest(hashlib.sha256(provided_key.encode()).digest(), hashlib.sha256(expected_key.encode()).digest()):
+            return jsonify(status='failed', message='A valid API key is required.'), 401
+        if not all(app.config.get(key) for key in ('SMARTSHEET_ACCESS_TOKEN', 'SMARTSHEET_CATALOG_SHEET_ID', 'SMARTSHEET_TRANSACTIONS_SHEET_IDS')):
+            return jsonify(status='failed', message='SmartSheet is not configured for catalog refresh.'), 503
+        try:
+            refresher = CatalogRefresher(
+                storage,
+                app.config.get('SMARTSHEET_CLIENT') or SmartsheetClient(app.config['SMARTSHEET_ACCESS_TOKEN']),
+                str(app.config['SMARTSHEET_CATALOG_SHEET_ID']).strip(),
+                parse_transaction_sheet_ids(app.config['SMARTSHEET_TRANSACTIONS_SHEET_IDS']),
+                app.config['CATALOG_BLOB_NAME'],
+                app.config['MATERIAL_MAPPING_BLOB_NAME'],
+                app.config['ATTACHMENTS_BLOB_FOLDER'],
+            )
+            with storage.lock(CATALOG_REFRESH_LOCK_BLOB, ttl=30 * 60, timeout=0):
+                result = refresher.run()
+        except LockTimeoutError:
+            return jsonify(status='failed', message='A catalog refresh is already running. Try again when it has finished.'), 409
+        except (CatalogRefreshError, SmartsheetError) as error:
+            app.logger.error('Catalog refresh failed: %s', error)
+            return jsonify(status='failed', message=str(error)), 502
+        except BlobStorageError:
+            app.logger.exception('Catalog refresh could not access Azure Blob Storage')
+            return jsonify(status='failed', message='Azure Blob Storage is unavailable. Please try again.'), 503
+        app.logger.info('Catalog refresh %s: %s', result['status'], result['summary'])
+        return jsonify(result), {'success': 200, 'partial_success': 207}.get(result['status'], 502)
 
     @app.get('/organization-logo')
     def organization_logo():
-        logo_path = app.config.get('ORG_LOGO')
-        if not logo_path:
+        logo_name = app.config.get('ORG_LOGO')
+        if not logo_name:
             return '', 404
-        path = resolve_path(logo_path)
-        if not path.is_file():
+        try:
+            blob = storage.download(logo_name)
+        except BlobNotFoundError:
             return '', 404
-        response = send_file(path, conditional=True, max_age=3600)
+        except (BlobStorageError, ValueError):
+            app.logger.exception('Could not load organization logo blob %s', logo_name)
+            return '', 503
+        response = send_file(
+            io.BytesIO(blob.data),
+            download_name=logo_name.rsplit('/', 1)[-1],
+            etag=blob.etag.strip('"') if blob.etag else False,
+            last_modified=blob.last_modified,
+            conditional=True,
+            max_age=3600,
+        )
         response.headers['Content-Disposition'] = 'inline'
         return response
 
@@ -191,11 +295,11 @@ def create_app(config=None):
             data = request.get_json(silent=True)
             if not isinstance(data, dict) or not isinstance(data.get('productId'), str) or type(data.get('delta')) is not int or data['delta'] not in (-1, 1):
                 return jsonify(error='Invalid cart update.'), 400
-            catalog_data = load_catalog(resolve_path(app.config['CATALOG_CSV_PATH']))
+            catalog_data = load_catalog_data()
             if not any(product['id'] == data['productId'] for product in catalog_data['products']):
                 return jsonify(error='Item is no longer available.'), 400
             return jsonify(cart=cart_store.change(user['userid'], data['productId'], data['delta']), userId=user['userid'])
-        except (OSError, UnicodeError, csv.Error, ValueError, Timeout):
+        except (OSError, UnicodeError, csv.Error, ValueError):
             app.logger.exception('Could not access cart')
             return jsonify(error='Could not access the cart. Please try again.'), 503
 
@@ -237,7 +341,7 @@ def create_app(config=None):
             quantities = cart_store.read(user['userid'])
             if not quantities:
                 return jsonify(error='Your cart is empty.'), 400
-            catalog_data = load_catalog(resolve_path(app.config['CATALOG_CSV_PATH']))
+            catalog_data = load_catalog_data()
             products_by_id = {product['id']: product for product in catalog_data['products']}
             invalid_ids = [material_id for material_id in quantities if material_id not in products_by_id]
             invalid_quantities = [material_id for material_id, quantity in quantities.items() if type(quantity) is not int or quantity <= 0]
@@ -263,8 +367,7 @@ def create_app(config=None):
                 if items:
                     items.sort(key=lambda item: (item['name'].casefold(), item['unit'].casefold()))
                     category_groups.append({'name': category['name'], 'items': items})
-            logo_path = resolve_path(app.config['ORG_LOGO']) if app.config.get('ORG_LOGO') else None
-            pdf_bytes = create_order_pdf(order, category_groups, logo_path=logo_path)
+            pdf_bytes = create_order_pdf(order, category_groups, logo_bytes=load_logo())
             if len(pdf_bytes) > 30 * 1024 * 1024:
                 return jsonify(error='The generated order PDF exceeds Smartsheet’s 30 MB attachment limit.'), 400
             transaction_sheet_ids = parse_transaction_sheet_ids(app.config['SMARTSHEET_TRANSACTIONS_SHEET_IDS'])
@@ -284,7 +387,7 @@ def create_app(config=None):
             if previous:
                 operations = previous['operations']
             else:
-                material_mapping = load_material_mapping(resolve_path(app.config['MATERIAL_MAPPING_CSV_PATH']))
+                material_mapping = load_material_mapping(storage.open_text(app.config['MATERIAL_MAPPING_BLOB_NAME']))
                 grouped_materials = group_materials_by_sheet(quantities, material_mapping, transaction_sheet_ids)
                 operations = [{
                     'kind': 'index',
@@ -307,7 +410,10 @@ def create_app(config=None):
                 } for sheet_id, columns in grouped_materials.items())
         except SmartsheetError as error:
             return jsonify(error=str(error)), 400
-        except (OSError, UnicodeError, csv.Error, ValueError, Timeout):
+        except BlobStorageError:
+            app.logger.exception('Could not read order data from Azure Blob Storage')
+            return jsonify(error='The catalog, material mapping, or saved order state could not be loaded. No order was submitted; please try again.'), 503
+        except (OSError, UnicodeError, csv.Error, ValueError):
             app.logger.exception('Could not prepare order submission')
             return jsonify(error='Could not prepare the order. Check the mapping CSV and configuration.'), 503
 
@@ -482,10 +588,10 @@ def create_app(config=None):
                     if cart_store.read(user['userid']) == record['quantities']:
                         cart_store.clear(user['userid'])
                         cart_cleared = True
-                except (OSError, ValueError, Timeout):
+                except (OSError, ValueError):
                     app.logger.exception('All Smartsheet rows were created, but the cart could not be cleared')
                 return jsonify(**record['response'], cartCleared=cart_cleared)
-        except Timeout:
+        except LockTimeoutError:
             return jsonify(error='This order submission is already being processed. Wait for it to finish before retrying.'), 409
         except (OSError, UnicodeError, ValueError):
             app.logger.exception('Could not access order submission state')

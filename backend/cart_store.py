@@ -1,58 +1,59 @@
 import hashlib
-import json
-import os
-import tempfile
-from pathlib import Path
+import random
+import time
 
-from filelock import FileLock
+from backend.blob_storage import CARTS_BLOB_FOLDER, BlobConflictError, BlobNotFoundError
+
+MAX_ATTEMPTS = 20
 
 
 class CartStore:
-    def __init__(self, directory):
-        self.directory = Path(directory)
+    """Stores one JSON cart per user in blob storage.
 
-    def _paths(self, user_id):
-        self.directory.mkdir(parents=True, exist_ok=True)
-        name = hashlib.sha256(user_id.encode('utf-8')).hexdigest()
-        return self.directory / f'{name}.json', self.directory / f'{name}.lock'
+    Updates are optimistic: a change is retried if another request modified the same cart in the meantime.
+    """
 
-    def _read(self, path):
-        if not path.exists():
-            return {}
-        with path.open(encoding='utf-8') as source:
-            cart = json.load(source)
+    def __init__(self, storage, folder=CARTS_BLOB_FOLDER):
+        self.storage = storage
+        self.folder = folder
+
+    def _name(self, user_id):
+        return f'{self.folder}/{hashlib.sha256(user_id.encode("utf-8")).hexdigest()}.json'
+
+    @staticmethod
+    def _validate(cart):
         if not isinstance(cart, dict) or any(not isinstance(key, str) or type(value) is not int or not 1 <= value <= 999 for key, value in cart.items()):
             raise ValueError('Invalid stored cart')
         return cart
 
+    def _read(self, user_id):
+        cart, etag = self.storage.read_json(self._name(user_id))
+        return ({}, None) if cart is None else (self._validate(cart), etag)
+
     def read(self, user_id):
-        path, lock = self._paths(user_id)
-        with FileLock(lock, timeout=10):
-            return self._read(path)
+        return self._read(user_id)[0]
 
     def clear(self, user_id):
-        path, lock = self._paths(user_id)
-        with FileLock(lock, timeout=10):
-            path.unlink(missing_ok=True)
+        try:
+            self.storage.delete(self._name(user_id))
+        except BlobNotFoundError:
+            pass
 
     def change(self, user_id, product_id, delta):
-        path, lock = self._paths(user_id)
-        with FileLock(lock, timeout=10):
-            cart = self._read(path)
+        name = self._name(user_id)
+        for _attempt in range(MAX_ATTEMPTS):
+            cart, etag = self._read(user_id)
             quantity = max(0, min(999, cart.get(product_id, 0) + delta))
             if quantity:
                 cart[product_id] = quantity
             else:
                 cart.pop(product_id, None)
-            temporary_path = None
             try:
-                with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', dir=self.directory, delete=False) as target:
-                    temporary_path = Path(target.name)
-                    json.dump(cart, target)
-                    target.flush()
-                    os.fsync(target.fileno())
-                os.replace(temporary_path, path)
-            finally:
-                if temporary_path and temporary_path.exists():
-                    temporary_path.unlink()
-            return cart
+                if etag:
+                    self.storage.write_json(name, cart, etag=etag)
+                else:
+                    self.storage.write_json(name, cart, overwrite=False)
+                return cart
+            except BlobConflictError:
+                time.sleep(random.uniform(0, 0.05))
+        raise BlobConflictError('The cart is being updated too frequently. Please try again.')

@@ -1,0 +1,57 @@
+name: Deploy to Azure Web App
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  PYTHON_VERSION: '3.12'
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+
+      - name: Install dependencies
+        run: python -m pip install -r requirements.txt
+
+      - name: Run tests
+        run: >
+          python -m unittest
+          backend.test_catalog backend.test_app backend.test_cart_store
+          backend.test_images backend.test_smartsheet backend.test_blob_storage backend.test_catalog_refresh
+
+      # App Service installs requirements.txt itself (Oryx build), so only the app is packaged.
+      - name: Package application
+        run: zip -r release.zip backend frontend requirements.txt -x "*/__pycache__/*" "backend/test_*" "backend/blob_test_support.py"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: webapp
+          path: release.zip
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: webapp
+
+      - name: Deploy to Azure Web App
+        uses: azure/webapps-deploy@v3
+        with:
+          app-name: ${{ vars.AZURE_WEBAPP_NAME }}
+          publish-profile: ${{ secrets.AZURE_WEBAPP_PUBLISH_PROFILE }}
+          package: release.zip

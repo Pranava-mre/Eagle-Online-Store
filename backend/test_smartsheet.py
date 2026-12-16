@@ -1,9 +1,9 @@
-import tempfile
 import unittest
-from pathlib import Path
 from unittest.mock import Mock, patch
 
 from backend.app import create_app
+from backend.blob_storage import CATALOG_BLOB_NAME, MATERIAL_MAPPING_BLOB_NAME
+from backend.blob_test_support import make_storage
 from backend.smartsheet import (
     INDEX_SHEET_COLUMNS,
     SmartsheetError,
@@ -23,33 +23,27 @@ SUBMISSION_ID = '12345678-1234-5678-1234-567812345678'
 
 class IndexSheetSubmissionTest(unittest.TestCase):
     def setUp(self):
-        self.directory = tempfile.TemporaryDirectory()
-        self.addCleanup(self.directory.cleanup)
-        self.catalog_path = Path(self.directory.name) / 'catalog.csv'
-        self.catalog_path.write_text(
+        self.storage, self.container = make_storage()
+        self.storage.write_text(
+            CATALOG_BLOB_NAME,
             'Item,Category,Unit,Size,Price,Active,MaterialID\n'
             'Gloves,PPE,pack,,1.00,TRUE,MAT1\n'
             'Safety Vest,PPE,ea,,2.00,TRUE,MAT2\n'
             'Dust Mask,PPE,box,,3.00,TRUE,MAT3\n',
-            encoding='utf-8',
         )
-        self.mapping_path = Path(self.directory.name) / 'mapping.csv'
-        self.mapping_path.write_text(
+        self.mapping_text = (
             'SheetID_SS,ColumnID_SS,Column_name_SS,MaterialID\n'
             f'{SHEET_ONE},900001,Gloves (pack),MAT1\n'
             f'{SHEET_TWO},900002,Safety Vest (ea),MAT2\n'
-            f'{SHEET_ONE},900003,Dust Mask (box),MAT3\n',
-            encoding='utf-8',
+            f'{SHEET_ONE},900003,Dust Mask (box),MAT3\n'
         )
+        self.storage.write_text(MATERIAL_MAPPING_BLOB_NAME, self.mapping_text)
         self.app = create_app({
             'TESTING': True,
             'USERNAME': 'demo',
             'PASSWORD': 'test-password',
             'SECRET_KEY': 'test-secret',
-            'CATALOG_CSV_PATH': str(self.catalog_path),
-            'CART_STORAGE_PATH': str(Path(self.directory.name) / 'carts'),
-            'ORDER_SUBMISSION_STORAGE_PATH': str(Path(self.directory.name) / 'submissions'),
-            'MATERIAL_MAPPING_CSV_PATH': str(self.mapping_path),
+            'BLOB_STORAGE': self.storage,
             'SMARTSHEET_ACCESS_TOKEN': 'test-token',
             'SMARTSHEET_TRANSACTION_INDEX_SHEET_ID': '3333333333333333',
             'SMARTSHEET_TRANSACTIONS_SHEET_IDS': f'{{{SHEET_ONE},{SHEET_TWO}}}',
@@ -249,9 +243,9 @@ class IndexSheetSubmissionTest(unittest.TestCase):
         self.assertEqual(response.json['transaction_sheets'][0]['sheet_id'], SHEET_TWO)
 
     def test_unmapped_material_is_rejected_before_any_write(self):
-        self.mapping_path.write_text(
+        self.storage.write_text(
+            MATERIAL_MAPPING_BLOB_NAME,
             f'SheetID_SS,ColumnID_SS,Column_name_SS,MaterialID\n{SHEET_TWO},900002,Safety Vest (ea),MAT2\n',
-            encoding='utf-8',
         )
         self.add_to_cart(self.products[0], 1)
         with patch('backend.app.submit_smartsheet_row') as submit:
@@ -261,9 +255,19 @@ class IndexSheetSubmissionTest(unittest.TestCase):
         submit.assert_not_called()
         self.assertTrue(self.client.get('/api/cart').json['cart'])
 
+    def test_unavailable_mapping_blob_is_rejected_before_any_write(self):
+        self.storage.delete(MATERIAL_MAPPING_BLOB_NAME)
+        self.add_to_cart(self.products[0], 1)
+        with patch('backend.app.submit_smartsheet_row') as submit:
+            with self.assertLogs(self.app.logger, level='ERROR'):
+                response = self.submit_order()
+        self.assertEqual(response.status_code, 503)
+        self.assertIn('material mapping', response.json['error'])
+        submit.assert_not_called()
+        self.assertTrue(self.client.get('/api/cart').json['cart'])
+
     def test_ambiguous_mapping_is_rejected_before_any_write(self):
-        with self.mapping_path.open('a', encoding='utf-8') as mapping:
-            mapping.write(f'{SHEET_TWO},900004,Gloves (pack),MAT1\n')
+        self.storage.write_text(MATERIAL_MAPPING_BLOB_NAME, self.mapping_text + f'{SHEET_TWO},900004,Gloves (pack),MAT1\n')
         self.add_to_cart(self.products[0], 1)
         with patch('backend.app.submit_smartsheet_row') as submit:
             response = self.submit_order()
@@ -272,8 +276,7 @@ class IndexSheetSubmissionTest(unittest.TestCase):
         submit.assert_not_called()
 
     def test_conflicting_material_column_is_rejected_before_any_write(self):
-        with self.mapping_path.open('a', encoding='utf-8') as mapping:
-            mapping.write(f'{SHEET_ONE},900001,Conflicting material,MAT4\n')
+        self.storage.write_text(MATERIAL_MAPPING_BLOB_NAME, self.mapping_text + f'{SHEET_ONE},900001,Conflicting material,MAT4\n')
         self.add_to_cart(self.products[0], 1)
         with patch('backend.app.submit_smartsheet_row') as submit:
             response = self.submit_order()
@@ -318,7 +321,7 @@ class IndexSheetSubmissionTest(unittest.TestCase):
         self.assertEqual(self.client.get('/api/cart').json, {'cart': {self.products[0]['id']: 1, self.products[1]['id']: 1}, 'userId': 'legacy-account'})
         self.assertEqual(submit.call_count, 3)
 
-        self.mapping_path.write_text('invalid mapping changed after initial validation', encoding='utf-8')
+        self.storage.write_text(MATERIAL_MAPPING_BLOB_NAME, 'invalid mapping changed after initial validation')
         with patch('backend.app.submit_smartsheet_row', return_value='sheet-two-row') as retry:
             response = self.submit_order()
         self.assertEqual(response.status_code, 200)

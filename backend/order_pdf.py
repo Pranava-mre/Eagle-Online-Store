@@ -1,6 +1,5 @@
 from datetime import datetime
 from io import BytesIO
-from pathlib import Path
 
 from reportlab.lib import colors
 from reportlab.lib.enums import TA_CENTER, TA_LEFT, TA_RIGHT
@@ -11,7 +10,7 @@ from reportlab.platypus import Image, Paragraph, SimpleDocTemplate, Spacer, Tabl
 from xml.sax.saxutils import escape
 
 
-def create_order_pdf(order, category_groups, created_at=None, logo_path=None):
+def create_order_pdf(order, category_groups, created_at=None, logo_bytes=None):
     buffer = BytesIO()
     document = SimpleDocTemplate(
         buffer,
@@ -37,9 +36,9 @@ def create_order_pdf(order, category_groups, created_at=None, logo_path=None):
     created = created_at or datetime.now()
     company = Paragraph('Eagle Abatement &amp; Demolition LLC', styles['InvoiceCompany'])
     logo = None
-    if logo_path and Path(logo_path).is_file():
+    if logo_bytes:
         try:
-            logo = Image(str(logo_path), width=36 * mm, height=20 * mm, kind='proportional')
+            logo = Image(BytesIO(logo_bytes), width=36 * mm, height=20 * mm, kind='proportional')
         except (OSError, TypeError, ValueError):
             logo = None
     if logo:
