@@ -136,10 +136,7 @@ python -m backend
 
 ### Deployment with GitHub Actions
 
-`.github/workflows/azure-webapp.yml` runs the tests on every push to `main`, packages `backend/`, `frontend/`, and `requirements.txt`, and deploys the package to the Web App. Configure the repository once:
-
-1. In the Azure portal, download the Web App's publish profile (Overview > Get publish profile; this requires basic authentication for SCM to be enabled).
-2. In GitHub, add the repository secret `AZURE_WEBAPP_PUBLISH_PROFILE` (the file contents) and the repository variable `AZURE_WEBAPP_NAME` (the Web App name). The workflow's `production` environment can be given required reviewers if you want manual approval.
+`.github/workflows/main_eaglesupplies.yml` (created by the Azure portal's GitHub integration) runs the tests on every push to `main` and, if they pass, deploys the repository to the `EagleSupplies` Web App. Azure builds the dependencies on the server (`SCM_DO_BUILD_DURING_DEPLOYMENT=true`). It authenticates with the repository secret `AZUREAPPSERVICE_PUBLISHPROFILE_...` that the portal created; to rotate it, download a new publish profile (Overview > Get publish profile; requires SCM basic authentication to be enabled) and replace the secret's value. Keep only one deployment workflow, otherwise every push deploys twice.
 
 The server listens on the `PORT` environment variable when supplied, otherwise the `.env` port or 8000. This is a simple shared-login example, not a production-ready commerce system: login rate limiting is per process, signed session cookies can be replayed until they expire even after logout, and the cart does not place orders or process payments. Use appropriate centralized authentication, rate limiting, session revocation, and payment/order handling before public deployment.
 
