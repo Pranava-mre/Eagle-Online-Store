@@ -101,6 +101,66 @@ async function loadCatalog() {
   }
 }
 
+async function loadActiveJobs() {
+    const dropdown = document.getElementById('project');
+    let previousValue = dropdown.value;
+
+    if (!previousValue && currentUserId) {
+        try {
+            const saved = JSON.parse(
+                localStorage.getItem(orderDraftStorageKey(currentUserId)) || '{}'
+            );
+            previousValue = saved.project || '';
+        } catch {
+            previousValue = '';
+        }
+    }
+
+    dropdown.disabled = true;
+    dropdown.replaceChildren(
+        new Option('Loading projects...', '')
+    );
+
+    try {
+        const response = await fetch('/api/jobs', {
+            cache: 'no-store'
+        });
+
+        if (!response.ok) {
+            throw new Error('Could not load projects.');
+        }
+
+        const data = await response.json();
+
+        dropdown.replaceChildren(
+            new Option(
+                data.jobs.length
+                    ? 'Select a project'
+                    : 'No active projects available',
+                ''
+            )
+        );
+
+        data.jobs.forEach(job => {
+            dropdown.add(new Option(job, job));
+        });
+
+        if (data.jobs.includes(previousValue)) {
+            dropdown.value = previousValue;
+        }
+
+    } catch (error) {
+        console.error('Failed to load active jobs:', error);
+
+        dropdown.replaceChildren(
+            new Option('Unable to load projects', '')
+        );
+
+    } finally {
+        dropdown.disabled = false;
+    }
+}
+
 function quantityControl(product) {
   const quantity = cart[product.id] || 0;
   return `<div class="quantity" aria-label="Quantity for ${escapeHtml(product.name)}, ${escapeHtml(product.unit)}"><button type="button" data-action="decrease" data-id="${escapeHtml(product.id)}" aria-label="Remove one ${escapeHtml(product.unit)} of ${escapeHtml(product.name)}" ${quantity === 0 ? 'disabled' : ''}>${icon('minus')}</button><span aria-live="polite">${quantity}</span><button type="button" data-action="increase" data-id="${escapeHtml(product.id)}" aria-label="Add one ${escapeHtml(product.unit)} of ${escapeHtml(product.name)}">${icon('plus')}</button></div>`;
@@ -211,6 +271,9 @@ document.querySelector('#checkout-button').addEventListener('click', async () =>
   const neededBy = document.querySelector('#needed-by');
   neededBy.min = localDateValue();
   if (!neededBy.value) neededBy.value = neededBy.min;
+
+  await loadActiveJobs();
+
   document.querySelector('#cart-items').hidden = true;
   document.querySelector('#cart-footer').hidden = true;
   document.querySelector('#order-form').hidden = false;

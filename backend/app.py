@@ -29,6 +29,7 @@ from backend.blob_storage import (
 )
 from backend.catalog import load_catalog
 from backend.catalog_refresh import CatalogRefreshError, CatalogRefresher
+from backend.jobs_refresh import JobsRefresher
 from backend.cart_store import CartStore
 from backend.images import find_item_image, index_item_images
 from backend.order_submissions import OrderSubmissionStore
@@ -74,6 +75,8 @@ def create_app(config=None):
         SMARTSHEET_TRANSACTION_INDEX_SHEET_ID=os.environ.get('SMARTSHEET_TRANSACTION_INDEX_SHEET_ID') or values.get('SMARTSHEET_TRANSACTION_INDEX_SHEET_ID'),
         SMARTSHEET_TRANSACTIONS_SHEET_IDS=os.environ.get('SMARTSHEET_TRANSACTIONS_SHEET_IDS') or values.get('SMARTSHEET_TRANSACTIONS_SHEET_IDS'),
         SMARTSHEET_CATALOG_SHEET_ID=os.environ.get('SMARTSHEET_CATALOG_SHEET_ID') or values.get('SMARTSHEET_CATALOG_SHEET_ID'),
+        SMARTSHEET_JOBS_LIST_SHEET_ID=os.environ.get('SMARTSHEET_JOBS_LIST_SHEET_ID') or values.get('SMARTSHEET_JOBS_LIST_SHEET_ID'),
+        ACTIVE_EAGLE_JOBS_CSV_BLOB=os.environ.get('ACTIVE_EAGLE_JOBS_CSV_BLOB') or values.get('ACTIVE_EAGLE_JOBS_CSV_BLOB') or 'active_eagle_jobs.csv',
         CATALOG_REFRESH_API_KEY=os.environ.get('CATALOG_REFRESH_API_KEY') or values.get('CATALOG_REFRESH_API_KEY') or '',
         SESSION_COOKIE_HTTPONLY=True,
         SESSION_COOKIE_SAMESITE='Strict',
@@ -203,6 +206,35 @@ def create_app(config=None):
             app.logger.exception('Could not load catalog')
             return jsonify(error='The catalog could not be loaded. Check the CSV file and try again.'), 503
 
+    def load_active_jobs():
+        with storage.open_text(app.config['ACTIVE_EAGLE_JOBS_CSV_BLOB']) as source:
+            reader = csv.DictReader(source)
+
+            if not {'Job Name', 'Job Status'}.issubset(reader.fieldnames or []):
+                raise ValueError('Invalid jobs CSV headers.')
+
+            return sorted({
+                row['Job Name'].strip()
+                for row in reader
+                if (row.get('Job Name') or '').strip()
+                and row['Job Name'].strip().upper() not in ('NA', 'N/A')
+                and (row.get('Job Status') or '').strip().upper() == 'A'
+            }, key=str.casefold)
+
+    @app.get('/api/jobs')
+    def active_jobs():
+        if not current_user():
+            return jsonify(error='Please sign in.'), 401
+
+        try:
+            response = jsonify(jobs=load_active_jobs())
+            response.headers['Cache-Control'] = 'no-store'
+            return response
+
+        except (OSError, UnicodeError, csv.Error, ValueError):
+            app.logger.exception('Could not load active Eagle jobs')
+            return jsonify(error='Could not load projects. Please try again.'), 503
+
     @app.get('/catalog-images/<path:filename>')
     def catalog_image(filename):
         if not current_user():
@@ -224,6 +256,41 @@ def create_app(config=None):
             conditional=True,
         )
 
+    # @app.post('/api/catalog/refresh')
+    # @limiter.limit('60 per hour', error_message='Too many catalog refresh requests. Please try again later.')
+    # def refresh_catalog():
+    #     # Machine-to-machine endpoint (Power Automate): website sessions are deliberately not accepted.
+    #     expected_key = app.config.get('CATALOG_REFRESH_API_KEY')
+    #     if not expected_key:
+    #         return jsonify(status='failed', message='Catalog refresh is not enabled.'), 503
+    #     provided_key = request.headers.get('X-API-Key', '')
+    #     if not hmac.compare_digest(hashlib.sha256(provided_key.encode()).digest(), hashlib.sha256(expected_key.encode()).digest()):
+    #         return jsonify(status='failed', message='A valid API key is required.'), 401
+    #     if not all(app.config.get(key) for key in ('SMARTSHEET_ACCESS_TOKEN', 'SMARTSHEET_CATALOG_SHEET_ID', 'SMARTSHEET_TRANSACTIONS_SHEET_IDS')):
+    #         return jsonify(status='failed', message='SmartSheet is not configured for catalog refresh.'), 503
+    #     try:
+    #         refresher = CatalogRefresher(
+    #             storage,
+    #             app.config.get('SMARTSHEET_CLIENT') or SmartsheetClient(app.config['SMARTSHEET_ACCESS_TOKEN']),
+    #             str(app.config['SMARTSHEET_CATALOG_SHEET_ID']).strip(),
+    #             parse_transaction_sheet_ids(app.config['SMARTSHEET_TRANSACTIONS_SHEET_IDS']),
+    #             app.config['CATALOG_BLOB_NAME'],
+    #             app.config['MATERIAL_MAPPING_BLOB_NAME'],
+    #             app.config['ATTACHMENTS_BLOB_FOLDER'],
+    #         )
+    #         with storage.lock(CATALOG_REFRESH_LOCK_BLOB, ttl=30 * 60, timeout=0):
+    #             result = refresher.run()
+    #     except LockTimeoutError:
+    #         return jsonify(status='failed', message='A catalog refresh is already running. Try again when it has finished.'), 409
+    #     except (CatalogRefreshError, SmartsheetError) as error:
+    #         app.logger.error('Catalog refresh failed: %s', error)
+    #         return jsonify(status='failed', message=str(error)), 502
+    #     except BlobStorageError:
+    #         app.logger.exception('Catalog refresh could not access Azure Blob Storage')
+    #         return jsonify(status='failed', message='Azure Blob Storage is unavailable. Please try again.'), 503
+    #     app.logger.info('Catalog refresh %s: %s', result['status'], result['summary'])
+    #     return jsonify(result), {'success': 200, 'partial_success': 207}.get(result['status'], 502)
+
     @app.post('/api/catalog/refresh')
     @limiter.limit('60 per hour', error_message='Too many catalog refresh requests. Please try again later.')
     def refresh_catalog():
@@ -234,31 +301,84 @@ def create_app(config=None):
         provided_key = request.headers.get('X-API-Key', '')
         if not hmac.compare_digest(hashlib.sha256(provided_key.encode()).digest(), hashlib.sha256(expected_key.encode()).digest()):
             return jsonify(status='failed', message='A valid API key is required.'), 401
-        if not all(app.config.get(key) for key in ('SMARTSHEET_ACCESS_TOKEN', 'SMARTSHEET_CATALOG_SHEET_ID', 'SMARTSHEET_TRANSACTIONS_SHEET_IDS')):
-            return jsonify(status='failed', message='SmartSheet is not configured for catalog refresh.'), 503
+
+        if not app.config.get('SMARTSHEET_ACCESS_TOKEN'):
+            return jsonify(status='failed', message='SmartSheet access token is not configured.'), 503
+
+        client = app.config.get('SMARTSHEET_CLIENT') or SmartsheetClient(app.config['SMARTSHEET_ACCESS_TOKEN'])
+
         try:
-            refresher = CatalogRefresher(
-                storage,
-                app.config.get('SMARTSHEET_CLIENT') or SmartsheetClient(app.config['SMARTSHEET_ACCESS_TOKEN']),
-                str(app.config['SMARTSHEET_CATALOG_SHEET_ID']).strip(),
-                parse_transaction_sheet_ids(app.config['SMARTSHEET_TRANSACTIONS_SHEET_IDS']),
-                app.config['CATALOG_BLOB_NAME'],
-                app.config['MATERIAL_MAPPING_BLOB_NAME'],
-                app.config['ATTACHMENTS_BLOB_FOLDER'],
-            )
             with storage.lock(CATALOG_REFRESH_LOCK_BLOB, ttl=30 * 60, timeout=0):
-                result = refresher.run()
+
+                # Operation 1: Catalog refresh
+                try:
+                    if not all(app.config.get(key) for key in ('SMARTSHEET_CATALOG_SHEET_ID', 'SMARTSHEET_TRANSACTIONS_SHEET_IDS')):
+                        raise CatalogRefreshError('SmartSheet is not configured for catalog refresh.')
+
+                    refresher = CatalogRefresher(
+                        storage,
+                        client,
+                        str(app.config['SMARTSHEET_CATALOG_SHEET_ID']).strip(),
+                        parse_transaction_sheet_ids(app.config['SMARTSHEET_TRANSACTIONS_SHEET_IDS']),
+                        app.config['CATALOG_BLOB_NAME'],
+                        app.config['MATERIAL_MAPPING_BLOB_NAME'],
+                        app.config['ATTACHMENTS_BLOB_FOLDER'],
+                    )
+                    result = refresher.run()
+
+                except Exception:
+                    app.logger.exception('Catalog refresh failed')
+                    result = {
+                        'status': 'failed',
+                        'message': 'Catalog refresh failed. See server logs.',
+                        'summary': {},
+                    }
+
+                # Operation 2: Eagle jobs refresh
+                try:
+                    jobs_refresher = JobsRefresher(
+                        storage,
+                        client,
+                        app.config.get('SMARTSHEET_JOBS_LIST_SHEET_ID'),
+                        app.config.get('ACTIVE_EAGLE_JOBS_CSV_BLOB'),
+                    )
+                    jobs_result = jobs_refresher.run()
+
+                except Exception:
+                    app.logger.exception('Eagle jobs refresh failed')
+                    jobs_result = {
+                        'status': 'failed',
+                        'message': 'Eagle jobs refresh failed. See server logs.',
+                        'csv_updated': False,
+                    }
+
         except LockTimeoutError:
             return jsonify(status='failed', message='A catalog refresh is already running. Try again when it has finished.'), 409
-        except (CatalogRefreshError, SmartsheetError) as error:
-            app.logger.error('Catalog refresh failed: %s', error)
-            return jsonify(status='failed', message=str(error)), 502
         except BlobStorageError:
             app.logger.exception('Catalog refresh could not access Azure Blob Storage')
             return jsonify(status='failed', message='Azure Blob Storage is unavailable. Please try again.'), 503
-        app.logger.info('Catalog refresh %s: %s', result['status'], result['summary'])
-        return jsonify(result), {'success': 200, 'partial_success': 207}.get(result['status'], 502)
 
+        # Combine independent operation results
+        catalog_status = result['status']
+        jobs_status = jobs_result['status']
+
+        result['catalog_refresh_status'] = catalog_status
+        result['jobs_refresh'] = jobs_result
+
+        if catalog_status == 'success' and jobs_status == 'success':
+            result['status'] = 'success'
+            result['message'] = 'Both refresh operations completed successfully.'
+        elif catalog_status == 'failed' and jobs_status == 'failed':
+            result['status'] = 'failed'
+            result['message'] = 'Both refresh operations failed.'
+        else:
+            result['status'] = 'partial_success'
+            result['message'] = 'Refresh completed with errors.'
+
+        app.logger.info('Catalog refresh %s: %s', catalog_status, result.get('summary', {}))
+        app.logger.info('Eagle jobs refresh %s: %s', jobs_status, jobs_result)
+
+        return jsonify(result), {'success': 200, 'partial_success': 207}.get(result['status'], 502)
     @app.get('/organization-logo')
     def organization_logo():
         logo_name = app.config.get('ORG_LOGO')
@@ -386,7 +506,20 @@ def create_app(config=None):
                 return jsonify(error='This submission key is already associated with a different order. Do not retry with edited order details.'), 409
             if previous:
                 operations = previous['operations']
+
             else:
+                # Validate the project for new orders
+                try:
+                    if order['project'] not in load_active_jobs():
+                        return jsonify(
+                            error='The selected project is no longer active. Please select an active project.'
+                        ), 400
+                except (OSError, UnicodeError, csv.Error, ValueError):
+                    app.logger.exception('Could not validate active project')
+                    return jsonify(
+                        error='Unable to verify the selected project. Please try again.'
+                    ), 503
+
                 material_mapping = load_material_mapping(storage.open_text(app.config['MATERIAL_MAPPING_BLOB_NAME']))
                 grouped_materials = group_materials_by_sheet(quantities, material_mapping, transaction_sheet_ids)
                 operations = [{

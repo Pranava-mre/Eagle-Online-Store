@@ -316,6 +316,65 @@ class SmartsheetClient:
     def get_sheet(self, sheet_id):
         return self._json('GET', f'/sheets/{sheet_id}', safe_to_retry=True, params={'includeAll': 'true'})
 
+    
+    def get_sheet_rows(self, sheet_id, column_ids, page_size=500):
+        """Retrieve all rows for selected columns with pagination."""
+        rows = []
+        seen_row_ids = set()
+        page = 1
+        expected_total = None
+
+        while True:
+            data = self._json(
+                'GET',
+                f'/sheets/{sheet_id}',
+                safe_to_retry=True,
+                params={
+                    'columnIds': ','.join(map(str, column_ids)),
+                    'pageSize': page_size,
+                    'page': page,
+                },
+            )
+
+            page_rows = data.get('rows')
+            total = data.get('totalRowCount')
+
+            if not isinstance(page_rows, list) or type(total) is not int:
+                raise SmartsheetError(
+                    f'Sheet {sheet_id}: invalid row response.'
+                )
+
+            if expected_total is None:
+                expected_total = total
+
+            if total != expected_total:
+                raise SmartsheetError(
+                    f'Sheet {sheet_id}: row count changed during refresh. '
+                    'Please retry.'
+                )
+
+            for row in page_rows:
+                row_id = row.get('id')
+
+                if row_id is None or row_id in seen_row_ids:
+                    raise SmartsheetError(
+                        f'Sheet {sheet_id}: missing or duplicate row ID.'
+                    )
+
+                seen_row_ids.add(row_id)
+                rows.append(row)
+
+            if len(rows) == expected_total:
+                return rows
+
+            if not page_rows or len(rows) > expected_total:
+                raise SmartsheetError(
+                    f'Sheet {sheet_id}: expected {expected_total} rows '
+                    f'but retrieved {len(rows)}.'
+                )
+
+            page += 1
+
     def get_columns(self, sheet_id, page_size=100):
         columns = []
         page = 1
