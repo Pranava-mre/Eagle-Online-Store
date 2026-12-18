@@ -36,6 +36,10 @@
     <header class="site-header">
       <a class="brand" href="/" id="home-link" aria-label="Eagle Abatement & Demolition LLC home"><img class="brand-logo" src="/organization-logo" alt="Eagle Abatement & Demolition LLC logo"><span>Eagle Abatement & Demolition LLC<small>EQUIPMENT &amp; SUPPLIES</small></span></a>
       <div class="header-actions">
+        <div id="user-greeting" class="user-greeting">
+          <span class="greeting-label">Welcome,</span>
+          <strong id="greeting-name"></strong>
+        </div>
         <label class="search-box" for="search"><i data-lucide="search"></i><input id="search" type="search" placeholder="Search equipment and supplies" aria-label="Search products" autocomplete="off"></label>
         <button id="cart-button" class="icon-button cart-button" aria-label="Open cart" title="Open cart"><i data-lucide="shopping-cart"></i><span id="cart-count" class="cart-count">0</span></button>
         <button id="logout-button" class="icon-button logout-button" aria-label="Sign out" title="Sign out"><i data-lucide="log-out"></i></button>
@@ -60,7 +64,7 @@
       <div id="cart-items" class="cart-items"></div>
       <form id="order-form" class="order-form" hidden>
         <h3>Order details</h3>
-        <label for="foreman">Foreman name</label><input id="foreman" name="foreman" required maxlength="120" autocomplete="name">
+        <label for="foreman">Foreman name</label><input id="foreman" name="foreman" required maxlength="120" autocomplete="name" readonly>
         <label for="project">Project</label>
         <select id="project" name="project" required>
           <option value="">Select a project</option>

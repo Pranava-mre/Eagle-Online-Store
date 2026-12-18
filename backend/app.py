@@ -435,6 +435,7 @@ def create_app(config=None):
         if not isinstance(data, dict) or any(not isinstance(data.get(key, ''), str) for key in fields):
             return jsonify(error='Invalid order.'), 400
         order = {key: data.get(key, '').strip() for key in fields}
+        order['foreman'] = user['name'].strip()
         if not all(order[key] for key in ('foreman', 'project', 'neededBy')) or order['fulfillment'] not in ('Self-pickup', 'Delivery') or (order['fulfillment'] == 'Delivery' and not order['address']):
             return jsonify(error='Please complete the required order details.'), 400
         try:

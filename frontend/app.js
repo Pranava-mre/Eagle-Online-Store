@@ -9,6 +9,7 @@ let categories = [];
 let products = [];
 let catalogReady = false;
 let currentUserId = null;
+let currentUserName = '';
 let cartUpdates = Promise.resolve();
 let pendingUpdates = 0;
 let submittingOrder = false;
@@ -52,11 +53,25 @@ function restoreOrderDraft() {
   }
 }
 
-function showView(authenticated, userId = null) {
+function showView(authenticated, userId = null, userName = '') {
   loginView.hidden = authenticated;
   storeView.hidden = !authenticated;
-  if (authenticated) { currentUserId = userId; restoreOrderDraft(); loadCatalog(); }
-  else { currentUserId = null; cart = {}; catalogReady = false; }
+
+  if (authenticated) {
+    currentUserId = userId;
+    currentUserName = userName;
+    document.querySelector('#greeting-name').textContent = currentUserName;
+    restoreOrderDraft();
+    document.querySelector('#foreman').value = currentUserName;
+    loadCatalog();
+  } else {
+    currentUserId = null;
+    currentUserName = '';
+    document.querySelector('#greeting-name').textContent = '';
+    document.querySelector('#foreman').value = '';
+    cart = {};
+    catalogReady = false;
+  }
 }
 
 async function refreshCart() {
@@ -273,11 +288,12 @@ document.querySelector('#checkout-button').addEventListener('click', async () =>
   if (!neededBy.value) neededBy.value = neededBy.min;
 
   await loadActiveJobs();
+  document.querySelector('#foreman').value = currentUserName;
 
   document.querySelector('#cart-items').hidden = true;
   document.querySelector('#cart-footer').hidden = true;
   document.querySelector('#order-form').hidden = false;
-  document.querySelector('#foreman').focus();
+  document.querySelector('#project').focus();
 });
 document.querySelector('#back-to-cart').addEventListener('click', () => { showCartStep(); document.querySelector('#checkout-button').focus(); });
 document.querySelector('#order-form').addEventListener('change', () => {
@@ -396,7 +412,7 @@ document.querySelector('#login-form').addEventListener('submit', async (event) =
     if (!response.ok) throw new Error(result.error || 'Unable to sign in. Please try again.');
     document.querySelector('#password').value = '';
     sessionChannel?.postMessage('changed');
-    showView(true, result.userId);
+    showView(true, result.userId, result.name);
   } catch (exception) {
     error.textContent = exception.message || 'Unable to connect. Please try again.';
     error.hidden = false;
@@ -457,5 +473,5 @@ document.querySelector('#cart-backdrop').addEventListener('click', closeCart);
 document.querySelector('#continue-shopping').addEventListener('click', closeCart);
 document.addEventListener('keydown', (event) => { if (event.key === 'Escape' && !cartOverlay.hidden) closeCart(); });
 
-fetch('/api/session').then((response) => { if (!response.ok) throw new Error('Session unavailable'); return response.json(); }).then((result) => showView(result.authenticated, result.userId)).catch(() => showView(false));
+fetch('/api/session').then((response) => { if (!response.ok) throw new Error('Session unavailable'); return response.json(); }).then((result) => showView(result.authenticated, result.userId, result.name)).catch(() => showView(false));
 refreshIcons();
